@@ -1,0 +1,361 @@
+<!doctype html>
+<html lang="hi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PAI GOW Wallet</title>
+<style>
+:root{--bg:#f4f2ee;--card:#fff;--ink:#17181c;--mute:#62656d;--line:#dcd8d0;--accent:#8a1c2b;--on:#fff;--warn:#fff1cc}
+@media (prefers-color-scheme:dark){:root{--bg:#121316;--card:#1c1e23;--ink:#eceae6;--mute:#a0a3ab;--line:#33363d;--accent:#d4495c;--on:#fff;--warn:#4a3b10}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font-family:system-ui,sans-serif;line-height:1.5}
+main{max-width:640px;margin:0 auto;padding:16px}
+h1{font-size:26px;margin:8px 0;color:var(--accent)}
+h2{font-size:18px;margin:0 0 8px}
+nav{display:flex;gap:6px;margin:12px 0}
+nav button{flex:1;min-width:0;padding:10px 2px;background:var(--card);color:var(--ink);border:1px solid var(--line)}
+nav button[aria-selected=true]{background:var(--accent);color:var(--on);border-color:var(--accent)}
+section{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px;margin-bottom:12px}
+[hidden]{display:none!important}
+input,textarea,select,button{font:inherit;border-radius:8px}
+input,textarea,select{width:100%;padding:10px;margin-bottom:8px;border:1px solid var(--line);background:var(--bg);color:var(--ink)}
+textarea{height:170px;font-family:monospace}
+button{padding:10px 14px;border:0;background:var(--accent);color:var(--on);cursor:pointer}
+button:disabled{opacity:.5}
+button.wide{width:100%}
+button.plain{background:transparent;color:var(--accent);border:1px solid var(--line)}
+.addr{font-family:monospace;word-break:break-all}
+.wallet{border-top:1px solid var(--line);padding:10px 0}
+.row{display:flex;gap:8px;flex-wrap:wrap;margin-top:6px}
+.note{color:var(--mute);font-size:14px}
+.warn{background:var(--warn);padding:10px;border-radius:8px}
+#net{font-weight:bold}
+pre{white-space:pre-wrap;word-break:break-all;margin:8px 0 0}
+</style>
+</head>
+<body>
+<main>
+<h1>♛ PAI GOW Wallet</h1>
+<p class="note">Private key ya seed phrase yahan kabhi na daalein. Payment TronLink mein sign hoti hai.</p>
+<nav role="tablist">
+  <button data-tab="wallets" role="tab">Wallets</button>
+  <button data-tab="pay" role="tab">Payment</button>
+  <button data-tab="request" role="tab">Request</button>
+  <button data-tab="history" role="tab">History</button>
+</nav>
+
+<div data-page="wallets">
+  <section>
+    <h2>Wallet save karein</h2>
+    <input id="newAddr" placeholder="TRON address (T...)" autocomplete="off">
+    <button id="add" class="wide">Save</button>
+    <p id="addMsg" class="note"></p>
+  </section>
+  <section>
+    <h2>Saved wallets</h2>
+    <p class="note">Balance Mainnet ka dikhta hai.</p>
+    <div id="walletList"></div>
+  </section>
+</div>
+
+<div data-page="pay" hidden>
+  <section>
+    <h2>Payment bhejein</h2>
+    <p id="linkWarn" class="warn" hidden>Ye list ek request link se aayi hai. Har address aur amount check karke hi Send dabayein.</p>
+    <p id="net">TronLink connected nahi hai</p>
+    <p class="note">Har line: <code>address amount TRX</code> ya <code>address amount USDT</code></p>
+    <textarea id="list" placeholder="TXxxxxxxxx 1 TRX"></textarea>
+    <button id="send" class="wide">Send</button>
+    <pre id="log"></pre>
+  </section>
+</div>
+
+<div data-page="request" hidden>
+  <section>
+    <h2>Payment request banayein</h2>
+    <p class="note">Link banao aur owner ko bhejo. Owner check karke apne TronLink se approve karega. Link se apne aap paisa nahi jata.</p>
+    <input id="rAddr" placeholder="Jis address pe paisa chahiye" autocomplete="off">
+    <input id="rAmount" placeholder="Amount" inputmode="decimal">
+    <select id="rCoin"><option>USDT</option><option>TRX</option></select>
+    <button id="make" class="wide">Link banayein</button>
+    <p id="rMsg" class="note addr"></p>
+    <button id="copy" class="wide plain" hidden>Link copy karein</button>
+  </section>
+</div>
+
+<div data-page="history" hidden>
+  <section>
+    <h2>Bheji gayi payments</h2>
+    <p class="note">Sirf isi phone/browser ki history. Pakka record Tronscan par hai.</p>
+    <div id="historyList"></div>
+  </section>
+</div>
+</main>
+<script>
+const USDT = {
+  TEST: "TXYZopYRdj2D9XRtbG411XZZ3kM5VkAeBf",
+  REAL: "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t"
+};
+const $ = id => document.getElementById(id);
+const log = text => { $("log").textContent += text + "\n"; };
+const sleep = ms => new Promise(done => setTimeout(done, ms));
+const isAddr = a => /^T[1-9A-HJ-NP-Za-km-z]{33}$/.test(a);
+const validAmount = a => /^\d{1,9}(\.\d{1,6})?$/.test(a) && Number(a) > 0;
+
+function load(key) {
+  try { const v = JSON.parse(localStorage.getItem(key)); return Array.isArray(v) ? v : []; }
+  catch (e) { return []; }
+}
+function save(key, value) {
+  try { localStorage.setItem(key, JSON.stringify(value)); return true; }
+  catch (e) { return false; }
+}
+function el(tag, text, cls) {
+  const node = document.createElement(tag);
+  if (text) node.textContent = text;
+  if (cls) node.className = cls;
+  return node;
+}
+
+// ---------- TABS ----------
+function show(name) {
+  document.querySelectorAll("[data-page]").forEach(p => { p.hidden = p.dataset.page !== name; });
+  document.querySelectorAll("[data-tab]").forEach(b => b.setAttribute("aria-selected", b.dataset.tab === name));
+  if (name === "history") renderHistory();
+}
+document.querySelectorAll("[data-tab]").forEach(b => { b.onclick = () => show(b.dataset.tab); });
+
+// ---------- WALLETS ----------
+let wallets = load("wallets").filter(isAddr);
+
+async function getBalance(address) {
+  const response = await fetch("https://api.trongrid.io/v1/accounts/" + address);
+  if (!response.ok) throw new Error("API " + response.status);
+  const account = ((await response.json()).data || [])[0];
+  if (!account) return { trx: 0, usdt: 0 };
+  const token = (account.trc20 || []).find(t => USDT.REAL in t);
+  return { trx: (account.balance || 0) / 1e6, usdt: token ? Number(token[USDT.REAL]) / 1e6 : 0 };
+}
+
+function renderWallets() {
+  const box = $("walletList");
+  box.textContent = "";
+  if (!wallets.length) box.append(el("p", "Abhi koi wallet saved nahi hai.", "note"));
+  wallets.forEach(address => {
+    const item = el("div", "", "wallet");
+    const result = el("div");
+    const row = el("div", "", "row");
+    const check = el("button", "Balance");
+    const remove = el("button", "Remove", "plain");
+    check.onclick = async () => {
+      check.disabled = true;
+      result.textContent = "Balance check ho raha hai...";
+      try {
+        const { trx, usdt } = await getBalance(address);
+        result.textContent = "TRX: " + trx.toFixed(6) + " | USDT: " + usdt.toFixed(6);
+      } catch (e) {
+        result.textContent = "Balance check nahi ho paya. Thodi der baad try karein.";
+      }
+      check.disabled = false;
+    };
+    remove.onclick = () => {
+      if (!confirm("Ye wallet list se hataein?\n" + address)) return;
+      wallets = wallets.filter(a => a !== address);
+      save("wallets", wallets);
+      renderWallets();
+    };
+    row.append(check, remove);
+    item.append(el("div", address, "addr"), row, result);
+    box.append(item);
+  });
+}
+
+$("add").onclick = () => {
+  const address = $("newAddr").value.trim();
+  if (!isAddr(address)) { $("addMsg").textContent = "Invalid TRON address."; return; }
+  if (wallets.includes(address)) { $("addMsg").textContent = "Ye wallet pehle se saved hai."; return; }
+  wallets.push(address);
+  $("addMsg").textContent = save("wallets", wallets) ? "Wallet save ho gaya." : "Browser save nahi kar pa raha.";
+  $("newAddr").value = "";
+  renderWallets();
+};
+
+// ---------- HISTORY ----------
+function renderHistory() {
+  const box = $("historyList");
+  box.textContent = "";
+  const items = load("history");
+  if (!items.length) box.append(el("p", "Abhi koi payment nahi hai.", "note"));
+  items.forEach(h => {
+    const item = el("div", "", "wallet");
+    const link = el("a", "Tronscan par dekhein");
+    const base = { REAL: "https://tronscan.org", TEST: "https://nile.tronscan.org", SHASTA: "https://shasta.tronscan.org" };
+    link.href = (base[h.net] || base.REAL) + "/#/transaction/" + encodeURIComponent(h.txid);
+    link.target = "_blank";
+    link.rel = "noopener";
+    link.style.color = "inherit";
+    item.append(
+      el("div", h.status + " | " + h.amount + " " + h.coin + (h.net === "REAL" ? "" : " (TEST)")),
+      el("div", h.address, "addr"),
+      el("div", new Date(h.time).toLocaleString(), "note"),
+      link
+    );
+    box.append(item);
+  });
+}
+
+// ---------- REQUEST LINK ----------
+let requestLink = "";
+$("make").onclick = () => {
+  const address = $("rAddr").value.trim();
+  const amount = $("rAmount").value.trim();
+  requestLink = "";
+  $("copy").hidden = true;
+  if (!isAddr(address)) { $("rMsg").textContent = "Invalid TRON address."; return; }
+  if (!validAmount(amount)) { $("rMsg").textContent = "Amount sahi likhein."; return; }
+  requestLink = location.href.split("#")[0] + "#pay=" + encodeURIComponent(address + " " + amount + " " + $("rCoin").value);
+  $("rMsg").textContent = requestLink;
+  $("copy").hidden = false;
+};
+$("copy").onclick = async () => {
+  try { await navigator.clipboard.writeText(requestLink); $("copy").textContent = "Copy ho gaya"; }
+  catch (e) { $("copy").textContent = "Upar wala link khud copy karein"; }
+};
+
+function readLink() {
+  if (!location.hash.startsWith("#pay=")) return false;
+  let text = "";
+  try { text = decodeURIComponent(location.hash.slice(5)); } catch (e) { return false; }
+  history.replaceState(null, "", location.pathname + location.search);
+  if ($("list").readOnly) return false;
+  $("list").value = text;
+  $("linkWarn").hidden = false;
+  show("pay");
+  return true;
+}
+window.addEventListener("hashchange", readLink);
+
+// ---------- PAYMENT ----------
+function network() {
+  const host = new URL(window.tronWeb.fullNode.host).hostname;
+  if (host.includes("nile")) return "TEST";
+  if (host.includes("shasta")) return "SHASTA";
+  if (host === "api.trongrid.io") return "REAL";
+  throw new Error("TronLink mein Shasta, Nile ya Mainnet chunein");
+}
+
+async function connect() {
+  if (!window.tronLink) throw new Error("TronLink nahi mila. Is link ko TronLink wale browser mein kholein.");
+  await window.tronLink.request({ method: "tron_requestAccounts" });
+  const from = window.tronWeb && window.tronWeb.defaultAddress.base58;
+  if (!from) throw new Error("TronLink unlock karke dobara Send dabayein");
+  const net = network();
+  $("net").textContent = (net === "REAL" ? "MAINNET - ASLI PAISA" : "TEST network (" + (net === "TEST" ? "Nile" : "Shasta") + ")") + " | From: " + from;
+  return { from, net };
+}
+
+function parse(line) {
+  const [address, amount, asset = "TRX", extra] = line.trim().split(/[\s,]+/);
+  const coin = asset.toUpperCase();
+  if (extra !== undefined) throw new Error("Line mein extra text hai: " + line);
+  if (!window.tronWeb.isAddress(address) || !/^T/.test(address)) throw new Error("Address galat: " + line);
+  if (!validAmount(amount || "")) throw new Error("Amount galat: " + line);
+  const [whole, part = ""] = amount.split(".");
+  const units = Number(whole) * 1000000 + Number(part.padEnd(6, "0"));
+  if (coin !== "TRX" && coin !== "USDT") throw new Error("TRX ya USDT likhein: " + line);
+  return { line, address, amount, units, coin };
+}
+
+async function pay(item, from, net) {
+  const tw = window.tronWeb;
+  let tx;
+  if (item.coin === "TRX") {
+    tx = await tw.transactionBuilder.sendTrx(item.address, item.units, from);
+  } else {
+    const built = await tw.transactionBuilder.triggerSmartContract(
+      USDT[net], "transfer(address,uint256)", { feeLimit: 100000000 },
+      [{ type: "address", value: item.address }, { type: "uint256", value: item.units }],
+      from
+    );
+    tx = built.transaction;
+  }
+  const signed = await tw.trx.sign(tx);  // TronLink popup
+  try {
+    const sent = await tw.trx.sendRawTransaction(signed);
+    if (!sent.result) {
+      log("Network ne mana kiya: " + (sent.code || "wajah nahi mili"));
+      return { status: "UNKNOWN", txid: signed.txID };
+    }
+    for (let i = 0; i < 30; i++) {
+      await sleep(2000);
+      const info = await tw.trx.getUnconfirmedTransactionInfo(signed.txID);
+      if (info && info.id) {
+        const failed = info.result === "FAILED" ||
+          (item.coin === "USDT" && (!info.receipt || info.receipt.result !== "SUCCESS"));
+        return { status: failed ? "FAILED" : "SUCCESS", txid: signed.txID };
+      }
+    }
+  } catch (error) {
+    console.error(error);
+  }
+  return { status: "UNKNOWN", txid: signed.txID };
+}
+
+$("send").onclick = async () => {
+  $("send").disabled = true;
+  $("list").readOnly = true;
+  try {
+    const { from, net } = await connect();
+    if (net !== "SHASTA" && !USDT[net]) throw new Error("Network galat hai");
+    let lines = $("list").value.split("\n").filter(l => l.trim());
+    if (!lines.length) throw new Error("Pehle list likhein");
+    const items = lines.map(parse);
+    if (net === "SHASTA" && items.some(i => i.coin === "USDT")) {
+      throw new Error("Shasta par sirf TRX test karein");
+    }
+    const totals = {};
+    items.forEach(i => { totals[i.coin] = (totals[i.coin] || 0) + i.units; });
+    const summary = Object.entries(totals).map(([c, u]) => u / 1000000 + " " + c).join(", ");
+    const past = load("history");
+    const repeat = items.some(i => past.some(h => h.net === net && h.status !== "FAILED" &&
+      h.address === i.address && h.coin === i.coin && Number(h.amount) === Number(i.amount) &&
+      Date.now() - h.time < 86400000));
+    const title = net === "REAL" ? "ASLI PAISA jayega" : "TEST payment";
+    const detail = items.map(i => i.amount + " " + i.coin + " -> " + i.address).join("\n");
+    const again = repeat ? "\n\nDHYAN: inme se koi payment pichle 24 ghante mein bheji ja chuki hai." : "";
+    if (!confirm(title + "\n" + items.length + " payments\nTotal: " + summary + "\n\n" + detail + again)) return;
+
+    for (const item of items) {
+      if (window.tronWeb.defaultAddress.base58 !== from || network() !== net) {
+        throw new Error("Account ya network badal gaya. Rok diya.");
+      }
+      const { status, txid } = await pay(item, from, net);
+      log(status + " | " + item.amount + " " + item.coin + " -> " + item.address + " | " + txid);
+      const saved = load("history");
+      saved.unshift({ status, txid, net, address: item.address, amount: item.amount, coin: item.coin, time: Date.now() });
+      save("history", saved.slice(0, 200));
+      // Bheji ja chuki line list se hatao, taaki dobara na jaye
+      if (status !== "FAILED") {
+        lines = lines.slice(1);
+        $("list").value = lines.join("\n");
+      }
+      if (status !== "SUCCESS") {
+        log("Rok diya. Dobara bhejne se pehle upar wali ID Tronscan par check karein.");
+        return;
+      }
+    }
+    $("linkWarn").hidden = true;
+    log("Sab payments ho gayi.");
+  } catch (error) {
+    log("Ruka: " + (error.message || error));
+  } finally {
+    $("send").disabled = false;
+    $("list").readOnly = false;
+  }
+};
+
+renderWallets();
+if (!readLink()) show("wallets");
+</script>
+</body>
+</html>
